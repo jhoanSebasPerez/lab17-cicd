@@ -41,7 +41,6 @@ jobs:
     needs: [validate]
     env:
       TF_VAR_execution_role_arn: ${{ secrets.ECS_EXECUTION_ROLE_ARN }}
-      TF_VAR_region: ${{ env.AWS_REGION }}
 
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +71,7 @@ jobs:
         run: |
           terraform -chdir=infra plan \
             -var="container_image=public.ecr.aws/docker/library/node:20-alpine" \
+            -var="region=${{ env.AWS_REGION }}" \
             -out=tfplan \
             -input=false
 
@@ -93,7 +93,6 @@ jobs:
     needs: [plan]
     env:
       TF_VAR_execution_role_arn: ${{ secrets.ECS_EXECUTION_ROLE_ARN }}
-      TF_VAR_region: ${{ env.AWS_REGION }}
 
     steps:
       - uses: actions/checkout@v4
