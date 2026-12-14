@@ -140,15 +140,15 @@ Los pipelines están divididos en dos workflows independientes con responsabilid
 Disparado en cada push/PR. Los stages forman una cadena estrictamente lineal:
 
 ```
-lint → security → build → test → sonar → deploy (solo en main)
+lint → build → test → security → sonar → deploy (solo en main)
 ```
 
 | # | Stage | Descripción |
 |---|---|---|
-| 1 | **lint** | ESLint sobre `src/` y `tests/` |
-| 2 | **security** | `npm audit --audit-level=high` + Dependabot en `.github/dependabot.yml` |
-| 3 | **build** | Compilación TypeScript + build de imagen Docker multistage |
-| 4 | **test** | Jest con cobertura — falla si < 80 % en branches/functions/lines |
+| 1 | **lint** | ESLint — análisis estático más rápido, falla antes de compilar |
+| 2 | **build** | Compilación TypeScript + build de imagen Docker multistage — falla rápido si el código no compila |
+| 3 | **test** | Jest con cobertura — falla si < 80 % en branches/functions/lines |
+| 4 | **security** | `npm audit --audit-level=high` + Dependabot en `.github/dependabot.yml` |
 | 5 | **sonar** | SonarCloud — quality gate de code smells y cobertura en código nuevo |
 | 6 | **deploy** | Build + push imagen a ECR → actualiza la task definition de ECS → `update-service` *(solo en `main`)* |
 

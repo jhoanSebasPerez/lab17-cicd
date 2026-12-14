@@ -31,33 +31,11 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
-  # ── 2. Security — depends on lint ────────────────────────────────────────────
-  security:
-    name: 2 — Security (Vulnerability Scan)
+  # ── 2. Build — depends on lint ───────────────────────────────────────────────
+  build:
+    name: 2 — Build
     runs-on: ubuntu-latest
     needs: [lint]
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-          cache: npm
-
-      - name: Install dependencies
-        run: npm ci
-
-      # Fails the pipeline if any high or critical vulnerability is found.
-      # Dependabot (.github/dependabot.yml) opens automatic PRs to keep
-      # dependencies patched before vulnerabilities reach this gate.
-      - name: Audit dependencies
-        run: npm audit --audit-level=high
-
-  # ── 3. Build — depends on security ───────────────────────────────────────────
-  build:
-    name: 3 — Build
-    runs-on: ubuntu-latest
-    needs: [security]
     steps:
       - uses: actions/checkout@v4
 
@@ -75,9 +53,9 @@ jobs:
       - name: Build Docker image (multistage)
         run: docker build -t compound-interest:${{ github.sha }} .
 
-  # ── 4. Test & Coverage — depends on build ────────────────────────────────────
+  # ── 3. Test & Coverage — depends on build ────────────────────────────────────
   test:
-    name: 4 — Test & Coverage (>80%)
+    name: 3 — Test & Coverage (>80%)
     runs-on: ubuntu-latest
     needs: [build]
     steps:
@@ -103,11 +81,33 @@ jobs:
           path: coverage/
           retention-days: 7
 
-  # ── 5. Code Quality (SonarCloud) — depends on test ───────────────────────────
+  # ── 4. Security — depends on test ────────────────────────────────────────────
+  security:
+    name: 4 — Security (Vulnerability Scan)
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Fails the pipeline if any high or critical vulnerability is found.
+      # Dependabot (.github/dependabot.yml) opens automatic PRs to keep
+      # dependencies patched before vulnerabilities reach this gate.
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+  # ── 5. Code Quality (SonarCloud) — depends on security ───────────────────────
   sonar:
     name: 5 — Code Quality (SonarCloud)
     runs-on: ubuntu-latest
-    needs: [test]
+    needs: [security]
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,7 +125,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
-  # ── 6. Deploy — depends on sonar, runs only on main ──────────────────────────
+  # ── 6. Deploy — depends on sonar, runs only on main ─────────────────────────
   # Assumes the infrastructure (ECR, ALB, ECS cluster/service) already exists,
   # provisioned separately by the infra.yml workflow.
   # This job only updates the running service with the new image.
