@@ -1,5 +1,5 @@
 # ── Etapa 1: build ────────────────────────────────────────────────────────────
-FROM node:20-alpine AS build
+FROM node:26-alpine AS build
 
 WORKDIR /app
 
@@ -13,7 +13,7 @@ COPY src/ ./src/
 RUN npm run build
 
 # ── Etapa 2: runtime (imagen mínima) ─────────────────────────────────────────
-FROM node:20-alpine AS runtime
+FROM node:26-alpine AS runtime
 
 WORKDIR /app
 
