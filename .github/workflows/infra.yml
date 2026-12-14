@@ -114,14 +114,15 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: terraform-plan-${{ github.sha }}
-          path: infra/
+          path: .   # artifact already contains infra/ prefix → files land at infra/tfplan
 
       - name: Terraform init
         run: terraform -chdir=infra init
 
       # Apply the exact plan generated in the previous job — no surprises
+      # Path is relative to -chdir=infra, so just "tfplan" (not "infra/tfplan")
       - name: Terraform apply
-        run: terraform -chdir=infra apply -input=false infra/tfplan
+        run: terraform -chdir=infra apply -input=false tfplan
 
       - name: Show infrastructure outputs
         run: terraform -chdir=infra output
