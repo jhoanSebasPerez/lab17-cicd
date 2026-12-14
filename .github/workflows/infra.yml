@@ -79,6 +79,10 @@ jobs:
             -out=tfplan \
             -input=false
 
+      # Debug: verify tfplan was created before uploading
+      - name: Debug — list infra/ contents after plan
+        run: ls -la $GITHUB_WORKSPACE/infra/
+
       # tfplan is created inside infra/ (working-directory) → upload from there
       - name: Save plan artifact
         uses: actions/upload-artifact@v4
@@ -133,6 +137,15 @@ jobs:
 
       - name: Terraform init
         run: terraform init
+
+      # Debug: verify tfplan exists and where it landed after download
+      - name: Debug — list workspace contents after download
+        run: |
+          echo "=== Workspace root ==="
+          ls -la $GITHUB_WORKSPACE/
+          echo "=== infra/ directory ==="
+          ls -la $GITHUB_WORKSPACE/infra/
+        working-directory: ${{ github.workspace }}
 
       # Applies exactly the plan generated in the previous job
       - name: Terraform apply
