@@ -71,24 +71,20 @@ jobs:
       - name: Terraform init
         run: terraform init
 
+      # -out uses absolute path so tfplan lands at workspace root (no infra/ prefix)
       - name: Terraform plan
         run: |
           terraform plan \
             -var="container_image=public.ecr.aws/docker/library/node:20-alpine" \
             -var="region=${{ env.AWS_REGION }}" \
-            -out=tfplan \
+            -out=$GITHUB_WORKSPACE/tfplan \
             -input=false
 
-      # Debug: verify tfplan was created before uploading
-      - name: Debug — list infra/ contents after plan
-        run: ls -la $GITHUB_WORKSPACE/infra/
-
-      # tfplan is created inside infra/ (working-directory) → upload from there
       - name: Save plan artifact
         uses: actions/upload-artifact@v4
         with:
           name: terraform-plan-${{ github.sha }}
-          path: infra/tfplan
+          path: tfplan          # file is at workspace root, no subdirectory
           retention-days: 1
 
       - name: Save Terraform state
@@ -127,8 +123,7 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # artifact "infra/tfplan" → download to repo root → file lands at infra/tfplan
-      # working-directory is infra/ → "tfplan" resolves correctly
+      # tfplan artifact is at workspace root → download there
       - name: Download plan artifact
         uses: actions/download-artifact@v4
         with:
@@ -138,18 +133,9 @@ jobs:
       - name: Terraform init
         run: terraform init
 
-      # Debug: verify tfplan exists and where it landed after download
-      - name: Debug — list workspace contents after download
-        run: |
-          echo "=== Workspace root ==="
-          ls -la $GITHUB_WORKSPACE/
-          echo "=== infra/ directory ==="
-          ls -la $GITHUB_WORKSPACE/infra/
-        working-directory: ${{ github.workspace }}
-
-      # Applies exactly the plan generated in the previous job
+      # Absolute path: no ambiguity regardless of working-directory
       - name: Terraform apply
-        run: terraform apply -input=false tfplan
+        run: terraform apply -input=false $GITHUB_WORKSPACE/tfplan
 
       - name: Show infrastructure outputs
         run: terraform output
