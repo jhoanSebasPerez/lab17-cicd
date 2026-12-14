@@ -120,9 +120,9 @@ jobs:
         run: terraform -chdir=infra init
 
       # Apply the exact plan generated in the previous job — no surprises
-      # Path is relative to -chdir=infra, so just "tfplan" (not "infra/tfplan")
+      # Absolute path avoids ambiguity when -chdir changes Terraform's working directory
       - name: Terraform apply
-        run: terraform -chdir=infra apply -input=false tfplan
+        run: terraform -chdir=infra apply -input=false "$GITHUB_WORKSPACE/infra/tfplan"
 
       - name: Show infrastructure outputs
         run: terraform -chdir=infra output
