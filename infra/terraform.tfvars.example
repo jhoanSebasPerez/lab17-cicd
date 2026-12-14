@@ -1,0 +1,16 @@
+# Copy this file to terraform.tfvars and fill in real values.
+# Never commit terraform.tfvars — it is listed in .gitignore.
+
+project     = "lab17"
+environment = "dev"
+region      = "eu-west-1"
+
+# ARN of an existing ECS task execution role in your account.
+# The default role created by AWS is usually:
+#   arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole
+execution_role_arn = "arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole"
+
+# Set to the ECR image URI after the first push, e.g.:
+#   <ACCOUNT_ID>.dkr.ecr.eu-west-1.amazonaws.com/lab17-dev:latest
+# For the very first apply you can leave the placeholder below.
+container_image = "public.ecr.aws/docker/library/node:20-alpine"

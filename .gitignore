@@ -1,0 +1,22 @@
+# Node
+node_modules/
+dist/
+coverage/
+*.log
+.env
+
+# TypeScript
+*.tsbuildinfo
+
+# Terraform
+infra/.terraform/
+infra/.terraform.lock.hcl
+infra/*.tfstate
+infra/*.tfstate.backup
+infra/*.tfplan
+infra/crash.log
+infra/*.tfvars
+!infra/*.tfvars.example
+
+# macOS
+.DS_Store

@@ -1,0 +1,196 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+env:
+  AWS_REGION: eu-west-1
+  ECR_REPOSITORY: lab17-compound-interest
+
+jobs:
+  # ── 1. Lint ──────────────────────────────────────────────────────────────────
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ESLint
+        run: npm run lint
+
+  # ── 2. Security — Vulnerability Scan (Dependabot + npm audit) ────────────────
+  security:
+    name: Security — Vulnerability Scan
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # npm audit enforces that no high/critical vulnerabilities exist.
+      # Dependabot (configured in .github/dependabot.yml) automatically opens
+      # PRs to fix vulnerable dependencies before they reach main.
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+  # ── 3. Build ─────────────────────────────────────────────────────────────────
+  build:
+    name: Build
+    runs-on: ubuntu-latest
+    needs: [lint, security]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Compile TypeScript
+        run: npm run build
+
+      - name: Build Docker image (multistage)
+        run: docker build -t compound-interest:${{ github.sha }} .
+
+  # ── 4. Test & Coverage ───────────────────────────────────────────────────────
+  test:
+    name: Test & Coverage (>80%)
+    runs-on: ubuntu-latest
+    needs: [build]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      # Jest --coverage enforces the 80% threshold defined in jest.config.js.
+      # The pipeline fails here if coverage drops below the threshold.
+      - name: Run tests with coverage
+        run: npm run test:coverage
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+          retention-days: 7
+
+  # ── 5. Code Quality — SonarCloud ─────────────────────────────────────────────
+  sonar:
+    name: Code Quality — SonarCloud
+    runs-on: ubuntu-latest
+    needs: [test]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # Required by SonarCloud for blame information
+
+      - name: Download coverage report
+        uses: actions/download-artifact@v4
+        with:
+          name: coverage
+          path: coverage/
+
+      - name: SonarCloud Scan
+        uses: SonarSource/sonarcloud-github-action@master
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+  # ── 6. Deploy — ECS Fargate (main branch only) ───────────────────────────────
+  deploy:
+    name: Deploy to ECS Fargate
+    runs-on: ubuntu-latest
+    needs: [sonar]
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    env:
+      TF_VAR_execution_role_arn: ${{ secrets.ECS_EXECUTION_ROLE_ARN }}
+      TF_VAR_region: ${{ env.AWS_REGION }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      # Restore Terraform state from previous run (local backend persisted as artifact)
+      - name: Restore Terraform state
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-state
+          path: infra/
+        continue-on-error: true # Benign on first deployment — no state yet
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Login to Amazon ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # ── Step 1: provision infra (ECR + ALB + ECS) with placeholder image ──
+      - name: Terraform init
+        run: terraform -chdir=infra init
+
+      - name: Terraform apply — provision infrastructure
+        run: |
+          terraform -chdir=infra apply -auto-approve \
+            -var="container_image=public.ecr.aws/docker/library/node:20-alpine"
+
+      # ── Step 2: build and push real image to ECR ──────────────────────────
+      - name: Compute ECR image URI
+        id: image
+        run: |
+          ECR_URI=$(terraform -chdir=infra output -raw ecr_repository_url)
+          echo "uri=${ECR_URI}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Docker image to ECR
+        run: |
+          docker build -t ${{ steps.image.outputs.uri }} .
+          docker push ${{ steps.image.outputs.uri }}
+
+      # ── Step 3: update ECS service to use the new image ───────────────────
+      - name: Terraform apply — deploy new image
+        run: |
+          terraform -chdir=infra apply -auto-approve \
+            -var="container_image=${{ steps.image.outputs.uri }}"
+
+      - name: Show service URL
+        run: |
+          echo "Service available at: $(terraform -chdir=infra output -raw alb_dns_name)"
+
+      # Persist Terraform state so the next run can plan diffs correctly
+      - name: Save Terraform state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-state
+          path: infra/terraform.tfstate
+          retention-days: 30
+          overwrite: true
