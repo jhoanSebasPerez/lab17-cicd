@@ -85,7 +85,7 @@ jobs:
 
       # Copy state to workspace root before uploading (working-directory is infra/)
       - name: Save plan artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: terraform-plan-${{ github.sha }}
           path: tfplan
@@ -97,7 +97,7 @@ jobs:
 
       - name: Save Terraform state
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: terraform-state
           path: terraform.tfstate   # flat file at workspace root — no subdirectory prefix
@@ -166,7 +166,7 @@ jobs:
 
       - name: Save updated Terraform state
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: terraform-state
           path: terraform.tfstate   # flat file at workspace root
