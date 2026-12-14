@@ -60,18 +60,21 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # Restore existing state so plan shows real drift instead of full recreate
-      - name: Restore Terraform state
+      # Download state artifact → workspace root → copy into infra/
+      - name: Download Terraform state
         uses: actions/download-artifact@v4
         with:
           name: terraform-state
-          path: .   # artifact has "infra/terraform.tfstate" → lands at repo root level
+          path: .
         continue-on-error: true  # first run has no saved state yet
+
+      - name: Restore state into infra/
+        run: cp $GITHUB_WORKSPACE/terraform.tfstate terraform.tfstate || true
 
       - name: Terraform init
         run: terraform init
 
-      # -out uses absolute path so tfplan lands at workspace root (no infra/ prefix)
+      # -out uses absolute path → tfplan lands at workspace root (no prefix issues)
       - name: Terraform plan
         run: |
           terraform plan \
@@ -80,19 +83,24 @@ jobs:
             -out=$GITHUB_WORKSPACE/tfplan \
             -input=false
 
+      # Copy state to workspace root before uploading (working-directory is infra/)
       - name: Save plan artifact
         uses: actions/upload-artifact@v4
         with:
           name: terraform-plan-${{ github.sha }}
-          path: tfplan          # file is at workspace root, no subdirectory
+          path: tfplan
           retention-days: 1
+
+      - name: Copy state to workspace root
+        if: always()
+        run: cp terraform.tfstate $GITHUB_WORKSPACE/terraform.tfstate || true
 
       - name: Save Terraform state
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: terraform-state
-          path: infra/terraform.tfstate
+          path: terraform.tfstate   # flat file at workspace root — no subdirectory prefix
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
@@ -123,7 +131,18 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # tfplan artifact is at workspace root → download there
+      # Restore the same state that was present during planning
+      - name: Download Terraform state
+        uses: actions/download-artifact@v4
+        with:
+          name: terraform-state
+          path: .
+        continue-on-error: true
+
+      - name: Restore state into infra/
+        run: cp $GITHUB_WORKSPACE/terraform.tfstate terraform.tfstate || true
+
+      # Download tfplan — flat file at workspace root
       - name: Download plan artifact
         uses: actions/download-artifact@v4
         with:
@@ -133,19 +152,24 @@ jobs:
       - name: Terraform init
         run: terraform init
 
-      # Absolute path: no ambiguity regardless of working-directory
+      # Absolute path for tfplan — no ambiguity with working-directory
       - name: Terraform apply
         run: terraform apply -input=false $GITHUB_WORKSPACE/tfplan
 
       - name: Show infrastructure outputs
         run: terraform output
 
+      # Copy updated state back to workspace root before uploading
+      - name: Copy state to workspace root
+        if: always()
+        run: cp terraform.tfstate $GITHUB_WORKSPACE/terraform.tfstate || true
+
       - name: Save updated Terraform state
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: terraform-state
-          path: infra/terraform.tfstate
+          path: terraform.tfstate   # flat file at workspace root
           if-no-files-found: ignore
           retention-days: 30
           overwrite: true
