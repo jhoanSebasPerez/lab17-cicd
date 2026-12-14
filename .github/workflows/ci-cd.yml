@@ -8,12 +8,13 @@ on:
 
 env:
   AWS_REGION: eu-west-1
-  ECR_REPOSITORY: lab17-compound-interest
+  PROJECT: lab17
+  ENVIRONMENT: dev
 
 jobs:
-  # ── 1. Lint ──────────────────────────────────────────────────────────────────
+  # ── 1. Lint ───────────────────────────────────────────────────────────────────
   lint:
-    name: Lint
+    name: 1 — Lint
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -29,10 +30,11 @@ jobs:
       - name: Run ESLint
         run: npm run lint
 
-  # ── 2. Security — Vulnerability Scan (Dependabot + npm audit) ────────────────
+  # ── 2. Security — depends on lint ────────────────────────────────────────────
   security:
-    name: Security — Vulnerability Scan
+    name: 2 — Security (Vulnerability Scan)
     runs-on: ubuntu-latest
+    needs: [lint]
     steps:
       - uses: actions/checkout@v4
 
@@ -44,17 +46,17 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # npm audit enforces that no high/critical vulnerabilities exist.
-      # Dependabot (configured in .github/dependabot.yml) automatically opens
-      # PRs to fix vulnerable dependencies before they reach main.
+      # Fails the pipeline if any high or critical vulnerability is found.
+      # Dependabot (.github/dependabot.yml) opens automatic PRs to keep
+      # dependencies patched before vulnerabilities reach this gate.
       - name: Audit dependencies
         run: npm audit --audit-level=high
 
-  # ── 3. Build ─────────────────────────────────────────────────────────────────
+  # ── 3. Build — depends on security ───────────────────────────────────────────
   build:
-    name: Build
+    name: 3 — Build
     runs-on: ubuntu-latest
-    needs: [lint, security]
+    needs: [security]
     steps:
       - uses: actions/checkout@v4
 
@@ -72,9 +74,9 @@ jobs:
       - name: Build Docker image (multistage)
         run: docker build -t compound-interest:${{ github.sha }} .
 
-  # ── 4. Test & Coverage ───────────────────────────────────────────────────────
+  # ── 4. Test & Coverage — depends on build ────────────────────────────────────
   test:
-    name: Test & Coverage (>80%)
+    name: 4 — Test & Coverage (>80%)
     runs-on: ubuntu-latest
     needs: [build]
     steps:
@@ -88,8 +90,8 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Jest --coverage enforces the 80% threshold defined in jest.config.js.
-      # The pipeline fails here if coverage drops below the threshold.
+      # Jest enforces the 80% threshold defined in jest.config.js.
+      # The pipeline stops here if coverage falls below the threshold.
       - name: Run tests with coverage
         run: npm run test:coverage
 
@@ -100,15 +102,15 @@ jobs:
           path: coverage/
           retention-days: 7
 
-  # ── 5. Code Quality — SonarCloud ─────────────────────────────────────────────
+  # ── 5. Code Quality (SonarCloud) — depends on test ───────────────────────────
   sonar:
-    name: Code Quality — SonarCloud
+    name: 5 — Code Quality (SonarCloud)
     runs-on: ubuntu-latest
     needs: [test]
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # Required by SonarCloud for blame information
+          fetch-depth: 0 # Required by SonarCloud for accurate blame and new-code analysis
 
       - name: Download coverage report
         uses: actions/download-artifact@v4
@@ -122,26 +124,21 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
-  # ── 6. Deploy — ECS Fargate (main branch only) ───────────────────────────────
+  # ── 6. Deploy — depends on sonar, runs only on main ──────────────────────────
+  # Assumes the infrastructure (ECR, ALB, ECS cluster/service) already exists,
+  # provisioned separately by the infra.yml workflow.
+  # This job only updates the running service with the new image.
   deploy:
-    name: Deploy to ECS Fargate
+    name: 6 — Deploy to ECS Fargate
     runs-on: ubuntu-latest
     needs: [sonar]
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
     env:
-      TF_VAR_execution_role_arn: ${{ secrets.ECS_EXECUTION_ROLE_ARN }}
-      TF_VAR_region: ${{ env.AWS_REGION }}
+      # Naming convention must match locals.name_prefix in infra/main.tf
+      NAME_PREFIX: ${{ env.PROJECT }}-${{ env.ENVIRONMENT }}
 
     steps:
       - uses: actions/checkout@v4
-
-      # Restore Terraform state from previous run (local backend persisted as artifact)
-      - name: Restore Terraform state
-        uses: actions/download-artifact@v4
-        with:
-          name: terraform-state
-          path: infra/
-        continue-on-error: true # Benign on first deployment — no state yet
 
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
@@ -151,46 +148,54 @@ jobs:
           aws-region: ${{ env.AWS_REGION }}
 
       - name: Login to Amazon ECR
-        id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # ── Step 1: provision infra (ECR + ALB + ECS) with placeholder image ──
-      - name: Terraform init
-        run: terraform -chdir=infra init
-
-      - name: Terraform apply — provision infrastructure
-        run: |
-          terraform -chdir=infra apply -auto-approve \
-            -var="container_image=public.ecr.aws/docker/library/node:20-alpine"
-
-      # ── Step 2: build and push real image to ECR ──────────────────────────
+      # ── Step 1: build and push image to ECR ──────────────────────────────────
       - name: Compute ECR image URI
         id: image
         run: |
-          ECR_URI=$(terraform -chdir=infra output -raw ecr_repository_url)
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          ECR_URI="${ACCOUNT_ID}.dkr.ecr.${{ env.AWS_REGION }}.amazonaws.com/${{ env.NAME_PREFIX }}"
           echo "uri=${ECR_URI}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+          echo "ECR image: ${ECR_URI}:${{ github.sha }}"
 
       - name: Build and push Docker image to ECR
         run: |
           docker build -t ${{ steps.image.outputs.uri }} .
           docker push ${{ steps.image.outputs.uri }}
 
-      # ── Step 3: update ECS service to use the new image ───────────────────
-      - name: Terraform apply — deploy new image
+      # ── Step 2: register a new task definition revision with the new image ───
+      - name: Register new ECS task definition
+        id: task-def
         run: |
-          terraform -chdir=infra apply -auto-approve \
-            -var="container_image=${{ steps.image.outputs.uri }}"
+          # Fetch current task definition, strip read-only fields, update image
+          NEW_TASK_DEF=$(aws ecs describe-task-definition \
+            --task-definition "${{ env.NAME_PREFIX }}-task" \
+            --query "taskDefinition" \
+            | jq \
+              --arg IMAGE "${{ steps.image.outputs.uri }}" \
+              --arg CONTAINER "${{ env.NAME_PREFIX }}-container" \
+              'del(.taskDefinitionArn, .revision, .status, .requiresAttributes,
+                   .compatibilities, .registeredAt, .registeredBy) |
+               (.containerDefinitions[] | select(.name == $CONTAINER) | .image) |= $IMAGE')
 
-      - name: Show service URL
+          NEW_ARN=$(aws ecs register-task-definition \
+            --cli-input-json "$NEW_TASK_DEF" \
+            --query "taskDefinition.taskDefinitionArn" \
+            --output text)
+
+          echo "arn=${NEW_ARN}" >> "$GITHUB_OUTPUT"
+          echo "New task definition: ${NEW_ARN}"
+
+      # ── Step 3: update ECS service to use the new task definition revision ───
+      - name: Update ECS service
         run: |
-          echo "Service available at: $(terraform -chdir=infra output -raw alb_dns_name)"
+          aws ecs update-service \
+            --cluster "${{ env.NAME_PREFIX }}-cluster" \
+            --service "${{ env.NAME_PREFIX }}-service" \
+            --task-definition "${{ steps.task-def.outputs.arn }}" \
+            --query "service.{status:status,desiredCount:desiredCount}" \
+            --output table
 
-      # Persist Terraform state so the next run can plan diffs correctly
-      - name: Save Terraform state
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: terraform-state
-          path: infra/terraform.tfstate
-          retention-days: 30
-          overwrite: true
+          echo "Deployment triggered. Monitor progress:"
+          echo "  aws ecs describe-services --cluster ${{ env.NAME_PREFIX }}-cluster --services ${{ env.NAME_PREFIX }}-service"
