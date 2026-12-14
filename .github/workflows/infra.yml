@@ -62,7 +62,7 @@ jobs:
 
       # Download state artifact → workspace root → copy into infra/
       - name: Download Terraform state
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: terraform-state
           path: .
@@ -133,7 +133,7 @@ jobs:
 
       # Restore the same state that was present during planning
       - name: Download Terraform state
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: terraform-state
           path: .
@@ -144,7 +144,7 @@ jobs:
 
       # Download tfplan — flat file at workspace root
       - name: Download plan artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: terraform-plan-${{ github.sha }}
           path: .
