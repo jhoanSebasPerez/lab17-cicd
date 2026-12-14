@@ -1,8 +1,5 @@
 name: Infrastructure Pipeline
 
-# Triggered automatically when infra/ changes land on main,
-# or manually via workflow_dispatch for the first provisioning
-# or an explicit reprovisioning.
 on:
   push:
     branches: [main]
@@ -18,6 +15,9 @@ jobs:
   validate:
     name: 1 — Validate
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra
     steps:
       - uses: actions/checkout@v4
 
@@ -25,20 +25,23 @@ jobs:
         with:
           terraform_version: ${{ env.TF_VERSION }}
 
-      - name: Terraform init (download providers only)
-        run: terraform -chdir=infra init -backend=false
+      - name: Terraform init (providers only, no backend)
+        run: terraform init -backend=false
 
       - name: Terraform format check
-        run: terraform -chdir=infra fmt -check -recursive
+        run: terraform fmt -check -recursive
 
       - name: Terraform validate
-        run: terraform -chdir=infra validate
+        run: terraform validate
 
   # ── 2. Plan — depends on validate ────────────────────────────────────────────
   plan:
     name: 2 — Plan
     runs-on: ubuntu-latest
     needs: [validate]
+    defaults:
+      run:
+        working-directory: infra
     env:
       TF_VAR_execution_role_arn: ${{ secrets.ECS_EXECUTION_ROLE_ARN }}
 
@@ -57,41 +60,51 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # Restore existing state so the plan reflects real drift (not a full recreate)
+      # Restore existing state so plan shows real drift instead of full recreate
       - name: Restore Terraform state
         uses: actions/download-artifact@v4
         with:
           name: terraform-state
-          path: infra/
-        continue-on-error: true # First run has no saved state yet
+          path: .   # artifact has "infra/terraform.tfstate" → lands at repo root level
+        continue-on-error: true  # first run has no saved state yet
 
       - name: Terraform init
-        run: terraform -chdir=infra init
+        run: terraform init
 
       - name: Terraform plan
         run: |
-          terraform -chdir=infra plan \
+          terraform plan \
             -var="container_image=public.ecr.aws/docker/library/node:20-alpine" \
             -var="region=${{ env.AWS_REGION }}" \
             -out=tfplan \
             -input=false
 
-      # Save both plan file and current state so the apply job can use them
-      - name: Save plan artifacts
+      # tfplan is created inside infra/ (working-directory) → upload from there
+      - name: Save plan artifact
         uses: actions/upload-artifact@v4
         with:
           name: terraform-plan-${{ github.sha }}
-          path: |
-            infra/tfplan
-            infra/terraform.tfstate
-            infra/.terraform.lock.hcl
-          retention-days: 1 # Plan artifacts are only valid for the current commit
+          path: infra/tfplan
+          retention-days: 1
+
+      - name: Save Terraform state
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: terraform-state
+          path: infra/terraform.tfstate
+          if-no-files-found: ignore
+          retention-days: 30
+          overwrite: true
 
   # ── 3. Apply — depends on plan ───────────────────────────────────────────────
   apply:
     name: 3 — Apply
     runs-on: ubuntu-latest
     needs: [plan]
+    defaults:
+      run:
+        working-directory: infra
     env:
       TF_VAR_execution_role_arn: ${{ secrets.ECS_EXECUTION_ROLE_ARN }}
 
@@ -110,29 +123,30 @@ jobs:
           aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      - name: Download plan artifacts
+      # artifact "infra/tfplan" → download to repo root → file lands at infra/tfplan
+      # working-directory is infra/ → "tfplan" resolves correctly
+      - name: Download plan artifact
         uses: actions/download-artifact@v4
         with:
           name: terraform-plan-${{ github.sha }}
-          path: .   # artifact already contains infra/ prefix → files land at infra/tfplan
+          path: .
 
       - name: Terraform init
-        run: terraform -chdir=infra init
+        run: terraform init
 
-      # Apply the exact plan generated in the previous job — no surprises
-      # Absolute path avoids ambiguity when -chdir changes Terraform's working directory
+      # Applies exactly the plan generated in the previous job
       - name: Terraform apply
-        run: terraform -chdir=infra apply -input=false "$GITHUB_WORKSPACE/infra/tfplan"
+        run: terraform apply -input=false tfplan
 
       - name: Show infrastructure outputs
-        run: terraform -chdir=infra output
+        run: terraform output
 
-      # Persist the updated state so the next plan job starts from real state
       - name: Save updated Terraform state
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: terraform-state
           path: infra/terraform.tfstate
+          if-no-files-found: ignore
           retention-days: 30
           overwrite: true
