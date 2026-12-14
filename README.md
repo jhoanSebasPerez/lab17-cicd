@@ -131,18 +131,44 @@ curl http://localhost:8080/health
 
 ---
 
-## Pipeline CI/CD (GitHub Actions)
+## Pipelines CI/CD (GitHub Actions)
 
-`.github/workflows/ci-cd.yml` define los siguientes stages:
+Los pipelines están divididos en dos workflows independientes con responsabilidades claramente separadas. Cada stage depende del anterior — si uno falla, la cadena se detiene.
 
-| Stage | Descripción |
-|---|---|
-| **lint** | ESLint sobre `src/` y `tests/` |
-| **security** | `npm audit --audit-level=high` + Dependabot (`.github/dependabot.yml`) |
-| **build** | Compilación TypeScript + build de imagen Docker |
-| **test** | Jest con cobertura — falla si < 80 % en branches/functions/lines |
-| **sonar** | SonarCloud — quality gate de code smells y cobertura en código nuevo |
-| **deploy** | Push a ECR + `terraform apply` → ECS Fargate *(solo en `main`)* |
+### `ci-cd.yml` — Pipeline de aplicación
+
+Disparado en cada push/PR. Los stages forman una cadena estrictamente lineal:
+
+```
+lint → security → build → test → sonar → deploy (solo en main)
+```
+
+| # | Stage | Descripción |
+|---|---|---|
+| 1 | **lint** | ESLint sobre `src/` y `tests/` |
+| 2 | **security** | `npm audit --audit-level=high` + Dependabot en `.github/dependabot.yml` |
+| 3 | **build** | Compilación TypeScript + build de imagen Docker multistage |
+| 4 | **test** | Jest con cobertura — falla si < 80 % en branches/functions/lines |
+| 5 | **sonar** | SonarCloud — quality gate de code smells y cobertura en código nuevo |
+| 6 | **deploy** | Build + push imagen a ECR → actualiza la task definition de ECS → `update-service` *(solo en `main`)* |
+
+> El stage `deploy` asume que la infraestructura ya existe (provisionada por `infra.yml`). Solo actualiza el servicio con la nueva imagen.
+
+### `infra.yml` — Pipeline de infraestructura
+
+Disparado cuando cambia algo en `infra/**` en `main`, o manualmente vía `workflow_dispatch`. Estrictamente lineal:
+
+```
+validate → plan → apply
+```
+
+| # | Stage | Descripción |
+|---|---|---|
+| 1 | **validate** | `terraform fmt -check` + `terraform validate` |
+| 2 | **plan** | `terraform plan -out=tfplan` — genera y persiste el plan |
+| 3 | **apply** | `terraform apply tfplan` — aplica exactamente el plan del stage anterior |
+
+> El state de Terraform se persiste entre ejecuciones como GitHub Actions artifact (`terraform-state`).
 
 ### Secrets requeridos en GitHub
 
@@ -152,6 +178,21 @@ curl http://localhost:8080/health
 | `AWS_SECRET_ACCESS_KEY` | Secret access key del usuario IAM |
 | `ECS_EXECUTION_ROLE_ARN` | ARN del role de ejecución de ECS (p. ej. `ecsTaskExecutionRole`) |
 | `SONAR_TOKEN` | Token de autenticación de SonarCloud |
+
+### Flujo de trabajo recomendado
+
+```
+Primera vez:
+  1. Push a main con cambios en infra/ → infra.yml provisiona ECR + ALB + ECS
+  2. Push a main con código → ci-cd.yml construye, prueba y despliega
+
+Cambios de infra:
+  → Editar infra/ → PR → merge a main → infra.yml actualiza infraestructura
+
+Cambios de código:
+  → Cualquier push → ci-cd.yml ejecuta los 5 stages de calidad
+  → Merge a main → ci-cd.yml despliega (stage 6)
+```
 
 ### SonarCloud
 
