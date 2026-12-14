@@ -1,4 +1,4 @@
-# lab17 — Compound Interest API
+# Lab17 — Compound Interest API
 
 REST API en **TypeScript + Express** que calcula el interés compuesto, desplegada en **AWS ECS Fargate** detrás de un **Application Load Balancer** mediante un pipeline de CI/CD con **GitHub Actions**.
 
